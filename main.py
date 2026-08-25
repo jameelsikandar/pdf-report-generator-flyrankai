@@ -1,7 +1,7 @@
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Response
 from fastapi.responses import FileResponse
 
 from db import get_conn, init_db
@@ -27,8 +27,23 @@ def _report_to_dict(row) -> dict:
 
 
 @app.post("/reports", status_code=201)
-def create_report():
+def create_report(body: dict | None = None, response: Response = None):
+    force = bool((body or {}).get("force", False))
+    today = date.today().isoformat()
+
     conn = get_conn()
+
+    # Idempotency: same request twice on the same day -> one effect, one file.
+    # A double-clicked "generate" button must not produce two PDFs.
+    if not force:
+        existing = conn.execute(
+            "SELECT * FROM reports WHERE date(created_at) = ? ORDER BY id DESC LIMIT 1",
+            (today,),
+        ).fetchone()
+        if existing:
+            conn.close()
+            response.status_code = 200
+            return _report_to_dict(existing)
 
     # --- the pipeline: query -> render -> store ---
     report_data = get_report_data()
